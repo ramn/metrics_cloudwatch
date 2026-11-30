@@ -13,11 +13,16 @@ keywords = ["metrics", "cloudwatch", "aws"]
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
+[features]
+default = ["aws-sdk"]
+# `CloudWatch` for `aws_sdk_cloudwatch::Client`. Without it, bring your own client.
+aws-sdk = ["dep:aws-sdk-cloudwatch", "dep:aws-smithy-types-convert", "dep:chrono"]
+
 [dependencies]
 ahash = "0.8"
-aws-sdk-cloudwatch = { version = "1", default-features = false }
-aws-smithy-types-convert = { version = "0.60", default-features = false, features = ["convert-chrono"] }
-chrono = "0.4"
+aws-sdk-cloudwatch = { version = "1", default-features = false, optional = true }
+aws-smithy-types-convert = { version = "0.60", default-features = false, features = ["convert-chrono"], optional = true }
+chrono = { version = "0.4", optional = true }
 futures-util = "0.3"
 log = "0.4"
 metrics = "0.24"

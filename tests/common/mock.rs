@@ -1,32 +1,23 @@
 #![allow(unused)]
-use std::{future::Future, pin::Pin, sync::Arc, sync::Mutex};
+use std::sync::{Arc, Mutex};
 
-use aws_sdk_cloudwatch::{
-    error::SdkError,
-    operation::put_metric_data::{PutMetricDataError, PutMetricDataInput},
-    types::MetricDatum,
-};
 use futures_util::FutureExt;
-use metrics_cloudwatch::collector::{CloudWatch, Config};
+use metrics_cloudwatch::{BoxError, BoxFuture, CloudWatch, MetricDatum};
 
+/// Records each `PutMetricData` call as `(namespace, data)`.
 #[derive(Clone, Default)]
 pub struct MockCloudWatchClient {
-    pub put_metric_data: Arc<Mutex<Vec<PutMetricDataInput>>>,
+    pub put_metric_data: Arc<Mutex<Vec<(String, Vec<MetricDatum>)>>>,
 }
 
 impl CloudWatch for MockCloudWatchClient {
     fn put_metric_data(
         &self,
-        config: &Config,
+        namespace: &str,
         data: Vec<MetricDatum>,
-    ) -> metrics_cloudwatch::BoxFuture<'_, Result<(), SdkError<PutMetricDataError>>> {
-        let data = PutMetricDataInput::builder()
-            .namespace(config.cloudwatch_namespace.clone())
-            .set_metric_data(Some(data))
-            .build()
-            .unwrap();
+    ) -> BoxFuture<'_, Result<(), BoxError>> {
         let mut m = self.put_metric_data.lock().unwrap();
-        m.push(data);
+        m.push((namespace.to_owned(), data));
         async { Ok(()) }.boxed()
     }
 }
