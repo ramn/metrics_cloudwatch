@@ -8,17 +8,10 @@ use std::{
     pin::Pin,
     task::Poll,
     thread,
-    time::{self, Duration, SystemTime},
+    time::{self, Duration},
 };
 
 use {
-    aws_sdk_cloudwatch::{
-        Client,
-        error::SdkError,
-        operation::put_metric_data::PutMetricDataError,
-        primitives::DateTime,
-        types::{Dimension, MetricDatum, StandardUnit, StatisticSet},
-    },
     futures_util::{
         FutureExt, StreamExt, future,
         stream::{self, Stream},
@@ -27,34 +20,22 @@ use {
     tokio::sync::mpsc,
 };
 
-use crate::{BoxFuture, error::Error};
+use crate::{
+    BoxError, BoxFuture,
+    datum::{Dimension, MetricDatum, MetricValue, StatisticSet},
+    error::Error,
+};
 
-#[doc(hidden)]
+/// Sends one `PutMetricData` call. Implemented for `aws_sdk_cloudwatch::Client`
+/// with the `aws-sdk` feature; implement it to use another client.
+///
+/// Errors whose message contains `Throttling` are retried once.
 pub trait CloudWatch {
     fn put_metric_data(
         &self,
-        config: &Config,
+        namespace: &str,
         data: Vec<MetricDatum>,
-    ) -> BoxFuture<'_, Result<(), SdkError<PutMetricDataError>>>;
-}
-
-impl CloudWatch for Client {
-    fn put_metric_data(
-        &self,
-        config: &Config,
-        data: Vec<MetricDatum>,
-    ) -> BoxFuture<'_, Result<(), SdkError<PutMetricDataError>>> {
-        let put = self.put_metric_data();
-        let namespace = config.cloudwatch_namespace.clone();
-        async move {
-            put.namespace(namespace)
-                .set_metric_data(Some(data))
-                .send()
-                .await
-                .map(|_| ())
-        }
-        .boxed()
-    }
+    ) -> BoxFuture<'_, Result<(), BoxError>>;
 }
 
 type Count = usize;
@@ -84,7 +65,7 @@ struct CollectorConfig {
     storage_resolution: Resolution,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Resolution {
     Second,
     Minute,
@@ -291,7 +272,7 @@ async fn mk_emitter(
             let send_fut = retry_on_throttled(
                 || async {
                     cloudwatch_client
-                        .put_metric_data(&config, metric_data.to_owned())
+                        .put_metric_data(&config.cloudwatch_namespace, metric_data.to_owned())
                         .await
                 },
                 config.send_timeout_secs,
@@ -306,7 +287,7 @@ async fn mk_emitter(
                         .iter()
                         .map(|m| &m.metric_name)
                         .collect::<Vec<_>>(),
-                    aws_sdk_cloudwatch::error::DisplayErrorContext(&e)
+                    e
                 ),
                 Err(tokio::time::error::Elapsed { .. }) => {
                     log::warn!("Failed to send metrics: send timeout")
@@ -350,9 +331,13 @@ fn metrics_chunks(mut metrics: &[MetricDatum]) -> impl Iterator<Item = &[MetricD
 }
 
 fn metric_size(metric: &MetricDatum) -> usize {
+    let (values, counts) = match &metric.value {
+        MetricValue::Values { values, counts } => (values.len(), counts.len()),
+        MetricValue::Statistics(_) => (0, 0),
+    };
     60 * (
         // The 6 non Vec fields
-        6 + metric.values().len() + metric.counts().len() + metric.dimensions().len()
+        6 + values + counts + metric.dimensions.len()
     )
 }
 
@@ -394,12 +379,6 @@ fn mk_send_batch_timer(
 
 fn current_timestamp() -> Timestamp {
     time::UNIX_EPOCH.elapsed().unwrap().as_secs()
-}
-
-fn datetime(now: SystemTime) -> DateTime {
-    use aws_smithy_types_convert::date_time::DateTimeExt;
-    let dt = chrono::DateTime::<chrono::offset::Utc>::from(now);
-    DateTime::from_chrono_utc(dt)
 }
 
 fn time_key(timestamp: Timestamp, resolution: Resolution) -> Timestamp {
@@ -572,7 +551,10 @@ impl Collector {
         let mut dimensions_from_keys = key
             .labels()
             .filter(|l| !l.key().starts_with('@'))
-            .map(|l| Dimension::builder().name(l.key()).value(l.value()).build())
+            .map(|l| Dimension {
+                name: l.key().to_owned(),
+                value: l.value().to_owned(),
+            })
             .peekable();
 
         let has_extra_dimensions = dimensions_from_keys.peek().is_some();
@@ -588,7 +570,7 @@ impl Collector {
             all_dims.sort_by(|a, b| a.name.cmp(&b.name));
             all_dims.dedup_by(|a, b| a.name == b.name);
         }
-        all_dims.retain(|dim| !dim.value().unwrap_or("").is_empty());
+        all_dims.retain(|dim| !dim.value.is_empty());
 
         if all_dims.len() > MAX_CLOUDWATCH_DIMENSIONS {
             all_dims.truncate(MAX_CLOUDWATCH_DIMENSIONS);
@@ -625,7 +607,7 @@ impl Collector {
         let mut metrics_batch = vec![];
 
         for (timestamp, stats_by_key) in range {
-            let timestamp = datetime(time::UNIX_EPOCH + Duration::from_secs(timestamp));
+            let timestamp = time::UNIX_EPOCH + Duration::from_secs(timestamp);
 
             for (key, aggregate) in stats_by_key {
                 let Aggregate {
@@ -640,27 +622,25 @@ impl Collector {
                     .and_then(|metric_config| metric_config.unit.as_ref())
                     .and_then(unit_cloudwatch_str)
                     .or_else(|| key.labels().find(|l| l.key() == "@unit").map(|l| l.value()))
-                    .map(StandardUnit::from);
+                    .map(str::to_owned);
 
-                let stats_set_datum = &mut |stats_set, unit: &Option<StandardUnit>| {
-                    MetricDatum::builder()
-                        .set_dimensions(Some(dimensions.clone()))
-                        .metric_name(key.name())
-                        .timestamp(timestamp)
-                        .storage_resolution(self.config.storage_resolution.as_secs() as i32)
-                        .statistic_values(stats_set)
-                        .set_unit(unit.clone())
-                        .build()
+                let stats_set_datum = &mut |stats_set, unit: &Option<String>| MetricDatum {
+                    metric_name: key.name().to_owned(),
+                    dimensions: dimensions.clone(),
+                    timestamp,
+                    unit: unit.clone(),
+                    storage_resolution: self.config.storage_resolution,
+                    value: MetricValue::Statistics(stats_set),
                 };
 
                 if let Some(sum) = counter {
                     let sum = sum as f64;
-                    let stats_set = StatisticSet::builder()
+                    let stats_set = StatisticSet {
                         // We aren't interested in how many `counter!` calls we did so we put 1
                         // here to allow cloudwatch to display the average between this and any
                         // other instances posting to the same metric.
-                        .sample_count(1.0)
-                        .sum(sum)
+                        sample_count: 1.0,
+                        sum,
                         // Max and min for a count can either be the sum or the max/min of the
                         // value passed to each `increment_counter` call.
                         //
@@ -675,13 +655,15 @@ impl Collector {
                         //
                         // Therefor we opt to send the sum to give a measure of how many
                         // counts *this* metrics instance observed in this time period.
-                        .maximum(sum)
-                        .minimum(sum)
-                        .build();
+                        maximum: sum,
+                        minimum: sum,
+                    };
 
                     metrics_batch.push(stats_set_datum(
                         stats_set,
-                        &unit.clone().or(Some(StandardUnit::Count)),
+                        &unit
+                            .clone()
+                            .or_else(|| Some(crate::Unit::Count.as_str().to_owned())),
                     ));
                 }
 
@@ -692,27 +674,24 @@ impl Collector {
                 }) = gauge
                 {
                     // Gauges only submit the current value and the max and min
-                    let statistic_set = StatisticSet::builder()
-                        .sample_count(1.0)
-                        .sum(current)
-                        .maximum(maximum)
-                        .minimum(minimum)
-                        .build();
+                    let statistic_set = StatisticSet {
+                        sample_count: 1.0,
+                        sum: current,
+                        maximum,
+                        minimum,
+                    };
 
                     metrics_batch.push(stats_set_datum(statistic_set, &unit));
                 }
 
                 let histogram_datum =
-                    &mut |Histogram { values, counts }, unit: &Option<StandardUnit>| {
-                        MetricDatum::builder()
-                            .metric_name(key.name())
-                            .timestamp(timestamp)
-                            .storage_resolution(self.config.storage_resolution.as_secs() as i32)
-                            .set_dimensions(Some(dimensions.clone()))
-                            .set_unit(unit.clone())
-                            .set_values(Some(values))
-                            .set_counts(Some(counts))
-                            .build()
+                    &mut |Histogram { values, counts }, unit: &Option<String>| MetricDatum {
+                        metric_name: key.name().to_owned(),
+                        dimensions: dimensions.clone(),
+                        timestamp,
+                        unit: unit.clone(),
+                        storage_resolution: self.config.storage_resolution,
+                        value: MetricValue::Values { values, counts },
                     };
 
                 if !histogram.is_empty() {
@@ -747,7 +726,10 @@ impl Collector {
         self.config
             .default_dimensions
             .iter()
-            .map(|(name, value)| Dimension::builder().name(name).value(value).build())
+            .map(|(name, value)| Dimension {
+                name: name.clone(),
+                value: value.clone(),
+            })
     }
 }
 
@@ -960,7 +942,7 @@ impl Recorder for RecorderHandle {
 }
 
 impl Resolution {
-    fn as_secs(self) -> i64 {
+    pub(crate) fn as_secs(self) -> i64 {
         match self {
             Self::Second => 1,
             Self::Minute => 60,
@@ -1001,7 +983,10 @@ mod tests {
 
     use proptest::prelude::*;
     fn dim(name: &str, value: &str) -> Dimension {
-        Dimension::builder().name(name).value(value).build()
+        Dimension {
+            name: name.to_owned(),
+            value: value.to_owned(),
+        }
     }
     #[test]
     fn time_key_should_truncate() {
@@ -1010,31 +995,22 @@ mod tests {
     }
 
     fn metrics() -> impl Strategy<Value = Vec<MetricDatum>> {
-        let values = || {
-            proptest::collection::vec(proptest::num::f64::ANY, 1..MAX_HISTOGRAM_VALUES)
-                .prop_map(Some)
-        };
-        let timestamp = datetime(time::UNIX_EPOCH);
+        let values = || proptest::collection::vec(proptest::num::f64::ANY, 1..MAX_HISTOGRAM_VALUES);
         let datum = (
             values(),
             values(),
             proptest::collection::vec(
                 ("name", "value").prop_map(|(name, value)| dim(&name, &value)),
                 1..6,
-            )
-            .prop_map(Some),
+            ),
         )
-            .prop_map(move |(counts, values, dimensions)| {
-                MetricDatum::builder()
-                    .set_counts(counts)
-                    .set_values(values)
-                    .set_dimensions(dimensions)
-                    .metric_name("test")
-                    .timestamp(timestamp)
-                    .storage_resolution(1)
-                    .statistic_values(StatisticSet::builder().build())
-                    .unit(StandardUnit::Count)
-                    .build()
+            .prop_map(move |(counts, values, dimensions)| MetricDatum {
+                metric_name: "test".to_owned(),
+                dimensions,
+                timestamp: time::UNIX_EPOCH,
+                unit: Some("Count".to_owned()),
+                storage_resolution: Resolution::Second,
+                value: MetricValue::Values { values, counts },
             });
 
         proptest::collection::vec(datum, 1..100)
@@ -1086,7 +1062,6 @@ mod tests {
         );
 
         let actual = collector.dimensions(&key);
-        let dim = |name, value| Dimension::builder().name(name).value(value).build();
         assert_eq!(
             actual,
             vec![
@@ -1245,11 +1220,16 @@ mod tests {
             .unwrap_or_default()
             .into_iter()
             .map(|m| {
-                (
-                    m.metric_name().unwrap().to_owned(),
-                    m.timestamp().unwrap().secs() as u64,
-                    m.statistic_values().map_or(f64::NAN, |s| s.sum().unwrap()),
-                )
+                let sum = match m.value {
+                    MetricValue::Statistics(s) => s.sum,
+                    MetricValue::Values { .. } => f64::NAN,
+                };
+                let secs = m
+                    .timestamp
+                    .duration_since(time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs();
+                (m.metric_name, secs, sum)
             })
             .collect();
         sent.sort_by(|a, b| a.partial_cmp(b).unwrap());

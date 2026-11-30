@@ -3,13 +3,21 @@
 // False positives on `metrics::Key` which uses interior mutability to cache the hash
 #![allow(clippy::mutable_key_type)]
 
-pub use {builder::Builder, collector::Resolution, error::Error};
+pub use {
+    builder::Builder,
+    collector::{CloudWatch, Resolution},
+    datum::{Dimension, MetricDatum, MetricValue, StatisticSet},
+    error::Error,
+};
 
 use std::{borrow::Cow, future::Future, pin::Pin};
 
+#[cfg(feature = "aws-sdk")]
+mod aws_sdk;
 mod builder;
 #[doc(hidden)]
 pub mod collector;
+mod datum;
 mod error;
 
 #[doc = include_str!("../README.md")]
@@ -17,6 +25,7 @@ mod error;
 pub struct ReadmeDoctests;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 // From the CloudWatch docs:
 // Seconds | Microseconds | Milliseconds | Bytes | Kilobytes | Megabytes | Gigabytes | Terabytes | Bits | Kilobits | Megabits | Gigabits | Terabits | Percent | Count | Bytes/Second | Kilobytes/Second | Megabytes/Second | Gigabytes/Second | Terabytes/Second | Bits/Second | Kilobits/Second | Megabits/Second | Gigabits/Second | Terabits/Second | Count/Second | None
