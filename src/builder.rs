@@ -120,7 +120,7 @@ impl Builder {
     /// accidentally using a different `metrics` version than is used in this crate.
     pub fn init_thread(
         self,
-        client: impl CloudWatch + Send + 'static,
+        client: impl CloudWatch + 'static,
         set_global_recorder: fn(
             RecorderHandle,
         ) -> Result<(), metrics::SetRecorderError<RecorderHandle>>,

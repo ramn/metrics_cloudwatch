@@ -22,5 +22,8 @@ jobs:
         run: ./clippy.sh
       - name: Test
         run: cargo test --locked --all-targets --features "${FEATURES}"
+      # `--all-targets` skips doctests.
+      - name: Doctests
+        run: cargo test --locked --doc
       - name: Check no-default-features
         run: cargo check --locked --all-targets --no-default-features

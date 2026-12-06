@@ -82,8 +82,8 @@ impl metrics_cloudwatch::CloudWatch for MyClient {
 }
 ```
 
-Then pass `MyClient` to `init_async` and friends. Errors whose message
-contains `Throttling` are retried once.
+`MyClient` must be `Send + Sync`. Then pass it to `init_async` and friends.
+Errors whose message contains `Throttling` are retried once.
 
 Any labels specified will map to Cloudwatch dimensions
 

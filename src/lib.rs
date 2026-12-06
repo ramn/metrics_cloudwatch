@@ -20,8 +20,9 @@ pub mod collector;
 mod datum;
 mod error;
 
+// The README examples use `aws_sdk_cloudwatch::Client` as the client.
 #[doc = include_str!("../README.md")]
-#[cfg(doctest)]
+#[cfg(all(doctest, feature = "aws-sdk"))]
 pub struct ReadmeDoctests;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -90,6 +91,44 @@ impl Unit {
             TerabitsPerSecond => "Terabits/Second",
             CountPerSecond => "Count/Second",
         }
+    }
+}
+
+impl std::str::FromStr for Unit {
+    type Err = String;
+
+    /// Parses the CloudWatch unit name, as returned by [`Unit::as_str`].
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        use self::Unit::*;
+        Ok(match s {
+            "Seconds" => Seconds,
+            "Microseconds" => Microseconds,
+            "Milliseconds" => Milliseconds,
+            "Bytes" => Bytes,
+            "Kilobytes" => Kilobytes,
+            "Megabytes" => Megabytes,
+            "Gigabytes" => Gigabytes,
+            "Terabytes" => Terabytes,
+            "Bits" => Bits,
+            "Kilobits" => Kilobits,
+            "Megabits" => Megabits,
+            "Gigabits" => Gigabits,
+            "Terabits" => Terabits,
+            "Percent" => Percent,
+            "Count" => Count,
+            "Bytes/Second" => BytesPerSecond,
+            "Kilobytes/Second" => KilobytesPerSecond,
+            "Megabytes/Second" => MegabytesPerSecond,
+            "Gigabytes/Second" => GigabytesPerSecond,
+            "Terabytes/Second" => TerabytesPerSecond,
+            "Bits/Second" => BitsPerSecond,
+            "Kilobits/Second" => KilobitsPerSecond,
+            "Megabits/Second" => MegabitsPerSecond,
+            "Gigabits/Second" => GigabitsPerSecond,
+            "Terabits/Second" => TerabitsPerSecond,
+            "Count/Second" => CountPerSecond,
+            _ => return Err(format!("unknown CloudWatch unit `{s}`")),
+        })
     }
 }
 

@@ -11,8 +11,8 @@ pub struct MetricDatum {
     pub metric_name: String,
     pub dimensions: Vec<Dimension>,
     pub timestamp: SystemTime,
-    /// CloudWatch unit name, e.g. `Bytes`; `None` sends no unit.
-    pub unit: Option<String>,
+    /// `None` sends no unit.
+    pub unit: Option<crate::Unit>,
     pub storage_resolution: Resolution,
     pub value: MetricValue,
 }

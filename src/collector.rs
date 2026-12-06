@@ -30,7 +30,10 @@ use crate::{
 /// with the `aws-sdk` feature; implement it to use another client.
 ///
 /// Errors whose message contains `Throttling` are retried once.
-pub trait CloudWatch {
+///
+/// `Send + Sync`: `init_thread` moves the client to its own thread, and the
+/// returned future must be `Send` while it may borrow `&self`.
+pub trait CloudWatch: Send + Sync {
     fn put_metric_data(
         &self,
         namespace: &str,
@@ -38,6 +41,18 @@ pub trait CloudWatch {
     ) -> BoxFuture<'_, Result<(), BoxError>>;
 }
 
+impl<F> CloudWatch for F
+where
+    F: Fn(&str, Vec<MetricDatum>) -> BoxFuture<'static, Result<(), BoxError>> + Send + Sync,
+{
+    fn put_metric_data(
+        &self,
+        namespace: &str,
+        data: Vec<MetricDatum>,
+    ) -> BoxFuture<'_, Result<(), BoxError>> {
+        self(namespace, data)
+    }
+}
 type Count = usize;
 type HistogramValue = ordered_float::NotNan<f64>;
 type Timestamp = u64;
@@ -141,7 +156,7 @@ pub(crate) fn init(
     set_global_recorder: fn(
         RecorderHandle,
     ) -> Result<(), metrics::SetRecorderError<RecorderHandle>>,
-    client: impl CloudWatch + Send + 'static,
+    client: impl CloudWatch + 'static,
     config: Config,
     force_flush_stream: Option<Pin<Box<dyn Stream<Item = ()> + Send>>>,
 ) {
@@ -620,15 +635,21 @@ impl Collector {
                     .metrics_config
                     .get(&key)
                     .and_then(|metric_config| metric_config.unit.as_ref())
-                    .and_then(unit_cloudwatch_str)
-                    .or_else(|| key.labels().find(|l| l.key() == "@unit").map(|l| l.value()))
-                    .map(str::to_owned);
+                    .and_then(unit_cloudwatch)
+                    .or_else(|| {
+                        let label = key.labels().find(|l| l.key() == "@unit")?;
+                        label
+                            .value()
+                            .parse()
+                            .map_err(|err| log::warn!("Dropping unit of `{}`: {err}", key.name()))
+                            .ok()
+                    });
 
-                let stats_set_datum = &mut |stats_set, unit: &Option<String>| MetricDatum {
+                let stats_set_datum = &mut |stats_set, unit: &Option<crate::Unit>| MetricDatum {
                     metric_name: key.name().to_owned(),
                     dimensions: dimensions.clone(),
                     timestamp,
-                    unit: unit.clone(),
+                    unit: *unit,
                     storage_resolution: self.config.storage_resolution,
                     value: MetricValue::Statistics(stats_set),
                 };
@@ -661,9 +682,7 @@ impl Collector {
 
                     metrics_batch.push(stats_set_datum(
                         stats_set,
-                        &unit
-                            .clone()
-                            .or_else(|| Some(crate::Unit::Count.as_str().to_owned())),
+                        &unit.or(Some(crate::Unit::Count)),
                     ));
                 }
 
@@ -685,11 +704,11 @@ impl Collector {
                 }
 
                 let histogram_datum =
-                    &mut |Histogram { values, counts }, unit: &Option<String>| MetricDatum {
+                    &mut |Histogram { values, counts }, unit: &Option<crate::Unit>| MetricDatum {
                         metric_name: key.name().to_owned(),
                         dimensions: dimensions.clone(),
                         timestamp,
-                        unit: unit.clone(),
+                        unit: *unit,
                         storage_resolution: self.config.storage_resolution,
                         value: MetricValue::Values { values, counts },
                     };
@@ -821,24 +840,30 @@ struct RecorderHandleKey {
 
 impl RecorderHandleKey {
     fn increment_gauge(&self, value: f64) {
-        let _ = self.sender.try_send(Datum {
-            key: self.key.clone(),
-            value: Value::Gauge(GaugeValue::Increment(value)),
-        });
+        if value.is_finite() {
+            let _ = self.sender.try_send(Datum {
+                key: self.key.clone(),
+                value: Value::Gauge(GaugeValue::Increment(value)),
+            });
+        }
     }
 
     fn decrement_gauge(&self, value: f64) {
-        let _ = self.sender.try_send(Datum {
-            key: self.key.clone(),
-            value: Value::Gauge(GaugeValue::Decrement(value)),
-        });
+        if value.is_finite() {
+            let _ = self.sender.try_send(Datum {
+                key: self.key.clone(),
+                value: Value::Gauge(GaugeValue::Decrement(value)),
+            });
+        }
     }
 
     fn set_gauge(&self, value: f64) {
-        let _ = self.sender.try_send(Datum {
-            key: self.key.clone(),
-            value: Value::Gauge(GaugeValue::Absolute(value)),
-        });
+        if value.is_finite() {
+            let _ = self.sender.try_send(Datum {
+                key: self.key.clone(),
+                value: Value::Gauge(GaugeValue::Absolute(value)),
+            });
+        }
     }
 
     fn record_histogram(&self, value: f64, count: usize) {
@@ -950,7 +975,7 @@ impl Resolution {
     }
 }
 
-fn unit_cloudwatch_str(unit: &Unit) -> Option<&'static str> {
+fn unit_cloudwatch(unit: &Unit) -> Option<crate::Unit> {
     let cloudwatch_unit = match unit {
         Unit::Seconds => crate::Unit::Seconds,
         Unit::Microseconds => crate::Unit::Microseconds,
@@ -972,7 +997,7 @@ fn unit_cloudwatch_str(unit: &Unit) -> Option<&'static str> {
         Unit::TerabitsPerSecond => crate::Unit::TerabitsPerSecond,
         Unit::CountPerSecond => crate::Unit::CountPerSecond,
     };
-    Some(cloudwatch_unit.as_str())
+    Some(cloudwatch_unit)
 }
 
 #[cfg(test)]
@@ -1008,7 +1033,7 @@ mod tests {
                 metric_name: "test".to_owned(),
                 dimensions,
                 timestamp: time::UNIX_EPOCH,
-                unit: Some("Count".to_owned()),
+                unit: Some(crate::Unit::Count),
                 storage_resolution: Resolution::Second,
                 value: MetricValue::Values { values, counts },
             });

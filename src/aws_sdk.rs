@@ -44,7 +44,7 @@ fn to_sdk(datum: MetricDatum) -> types::MetricDatum {
         .set_dimensions(Some(dimensions))
         .timestamp(DateTime::from_chrono_utc(timestamp))
         .storage_resolution(datum.storage_resolution.as_secs() as i32)
-        .set_unit(datum.unit.as_deref().map(types::StandardUnit::from));
+        .set_unit(datum.unit.map(|u| types::StandardUnit::from(u.as_str())));
     match datum.value {
         MetricValue::Statistics(s) => builder.statistic_values(
             types::StatisticSet::builder()
@@ -77,7 +77,7 @@ mod tests {
                 value: "prod".into(),
             }],
             timestamp: UNIX_EPOCH + Duration::from_secs(1_700_000_000),
-            unit: Some("Count".into()),
+            unit: Some(crate::Unit::Count),
             storage_resolution: Resolution::Second,
             value,
         };
