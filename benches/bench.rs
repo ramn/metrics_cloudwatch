@@ -108,9 +108,13 @@ fn simple(c: &mut Criterion) {
                 assert_eq!(
                     put_metric_data
                         .iter()
-                        .flat_map(|m| m.metric_data.as_ref().unwrap().iter())
-                        .filter(|data| data.metric_name() == Some("counter"))
-                        .map(|counter| counter.statistic_values().as_ref().unwrap().sum().unwrap())
+                        .flat_map(|(_, data)| data.iter())
+                        .filter(|data| data.metric_name == "counter")
+                        .map(|counter| match counter.value {
+                            metrics_cloudwatch::MetricValue::Statistics(s) => s.sum,
+                            metrics_cloudwatch::MetricValue::Values { .. } =>
+                                panic!("not a counter"),
+                        })
                         .sum::<f64>(),
                     (NUM_ENTRIES as f64 / 3.0).round(),
                     "{:#?}",

@@ -120,7 +120,7 @@ impl Builder {
     /// accidentally using a different `metrics` version than is used in this crate.
     pub fn init_thread(
         self,
-        client: aws_sdk_cloudwatch::Client,
+        client: impl CloudWatch + 'static,
         set_global_recorder: fn(
             RecorderHandle,
         ) -> Result<(), metrics::SetRecorderError<RecorderHandle>>,
@@ -137,7 +137,7 @@ impl Builder {
     #[deprecated = "Use init_async instead which allows for `metrics` to be fully initialized first before starting the driver task"]
     pub async fn init_future(
         self,
-        client: aws_sdk_cloudwatch::Client,
+        client: impl CloudWatch,
         set_global_recorder: fn(
             RecorderHandle,
         ) -> Result<(), metrics::SetRecorderError<RecorderHandle>>,
@@ -156,7 +156,7 @@ impl Builder {
     /// accidentally using a different `metrics` version than is used in this crate.
     pub async fn init_async(
         self,
-        client: aws_sdk_cloudwatch::Client,
+        client: impl CloudWatch,
         set_global_recorder: fn(
             RecorderHandle,
         ) -> Result<(), metrics::SetRecorderError<RecorderHandle>>,

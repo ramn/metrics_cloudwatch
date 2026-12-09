@@ -59,6 +59,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+Without the AWS SDK
+-------------------
+
+The `aws-sdk` feature (on by default) provides `CloudWatch` for
+`aws_sdk_cloudwatch::Client`. To send with another client, turn it off and
+implement the trait; the backend hands you each `PutMetricData` call:
+
+```toml
+metrics_cloudwatch = { version = "5", default-features = false }
+```
+
+```rust,ignore
+impl metrics_cloudwatch::CloudWatch for MyClient {
+    fn put_metric_data(
+        &self,
+        namespace: &str,
+        data: Vec<metrics_cloudwatch::MetricDatum>,
+    ) -> metrics_cloudwatch::BoxFuture<'_, Result<(), metrics_cloudwatch::BoxError>> {
+        // send `data` under `namespace`
+    }
+}
+```
+
+`MyClient` must be `Send + Sync`. Then pass it to `init_async` and friends.
+Errors whose message contains `Throttling` are retried once.
+
 Any labels specified will map to Cloudwatch dimensions
 
 ```rust
