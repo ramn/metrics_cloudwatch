@@ -10,6 +10,11 @@ Purpose
 Provide a backend for the [`metrics` facade
 crate](https://crates.io/crates/metrics), pushing metrics to CloudWatch.
 
+Releases
+--------
+
+Run `cargo release LEVEL`, where `LEVEL` is `patch`, `minor`, or `major`.
+
 
 How to use
 ----------
